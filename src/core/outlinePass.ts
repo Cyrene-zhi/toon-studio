@@ -139,6 +139,7 @@ export class Pipeline {
     selection?: PiecePreview,
     wind?: T.Group,
     debug?: T.Group,
+    stage?: { m: ReturnType<typeof materials>; root: T.Object3D },
   ) {
     const gl = this.gl;
     // 背面壳的 UV 与前侧孔洞不对齐，镂空模型改走深度与法线通道。
@@ -165,18 +166,27 @@ export class Pipeline {
     const helper = exporting ? undefined : wind;
     const wire = exporting ? undefined : debug;
     gl.setClearColor(0, 0);
+    const stageVisible = stage ? stage.root.visible : false;
+    if (stage) {
+      stage.m.setInspection(false);
+      stage.m.setPicked(null);
+      stage.m.setPartHighlightActive(false);
+    }
     try {
       const reveal = m.reveal(camera, p);
       if (reveal > 0 && !preview?.isolated) {
+        if (stage) stage.root.visible = false;
         this.lines.setSize(w, h);
         m.linePass(true);
         gl.setRenderTarget(this.lines);
         gl.render(scene, camera);
         m.linePass(false);
         m.bindLines(this.lines, reveal, camera.near, camera.far);
+        if (stage) stage.root.visible = stageVisible;
       } else if (!isPortrait(p.preset)) this.lines.setSize(1, 1);
       gl.setRenderTarget(this.main);
       m.use("main");
+      stage?.m.use("main");
       preview?.begin();
       // 流线不参与透发线稿、描边壳、深度法线和任何导出通道。
       if (helper) scene.add(helper);
@@ -186,17 +196,25 @@ export class Pipeline {
       wire?.removeFromParent();
       preview?.afterColor();
       if (p.outline === "hull") {
+        // 反向壳描边仅作用于角色主体，避免把背景房间整圈裹黑。
+        if (stage) stage.root.visible = false;
         m.use("hull");
         gl.autoClear = false;
         gl.render(scene, camera);
         gl.autoClear = true;
+        if (stage) stage.root.visible = stageVisible;
       }
       if (needAux) {
         gl.setRenderTarget(this.aux);
         m.use("normal");
+        stage?.m.use("normal");
         gl.render(scene, camera);
       }
     } finally {
+      if (stage) {
+        stage.root.visible = stageVisible;
+        stage.m.use("main");
+      }
       helper?.removeFromParent();
       wire?.removeFromParent();
       preview?.restore();

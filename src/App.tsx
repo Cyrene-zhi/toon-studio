@@ -69,11 +69,13 @@ import {
   type PhysicsCategory,
   type PhysicsConfig,
 } from "./core/physicsConfig";
+import { DEFAULT_SCENE_TRANSFORM } from "./core/sceneStage";
 import type {
   GlowEdit,
   MetalEdit,
   Params,
   Report,
+  SceneTransform,
   Style,
   Tier,
 } from "./core/types";
@@ -118,7 +120,8 @@ export default function App() {
     input = useRef<HTMLInputElement>(null),
     folder = useRef<HTMLInputElement>(null),
     recipe = useRef<HTMLInputElement>(null),
-    physFile = useRef<HTMLInputElement>(null);
+    physFile = useRef<HTMLInputElement>(null),
+    sceneInput = useRef<HTMLInputElement>(null);
   const ref = useRef<Studio | null>(null);
   const lastDrag = useRef<{ x: number; y: number } | null>(null);
   const spinDrag = useRef<{
@@ -168,6 +171,41 @@ export default function App() {
   useEffect(() => {s?.setCollisionDebug(advancedUi && wire)}, [s,advancedUi,wire]);
   const [wind, setWind] = useState(() => ({ ...DEFAULT_WIND }));
   const [physCfg, setPhysCfg] = useState<PhysicsConfig>(() => defaultPhysicsConfig());
+  const [sceneName, setSceneName] = useState("");
+  const [sceneTf, setSceneTf] = useState<SceneTransform>(() => ({
+    ...DEFAULT_SCENE_TRANSFORM,
+  }));
+  async function loadSceneFiles(list: FileList | null) {
+    if (!list?.length || !s || busy) return;
+    const files = [...list];
+    if (!files.some(isModel)) {
+      setMsg("请选择 GLB、glTF、FBX 或 OBJ 场景模型");
+      return;
+    }
+    setBusy("读取场景");
+    setMsg("");
+    try {
+      const asset = await load(files);
+      const tf = s.setSceneAsset(asset);
+      setSceneName(asset.name);
+      setSceneTf({ ...tf });
+      if (asset.warnings.length) setMsg(asset.warnings.join("；"));
+    } catch (e) {
+      setMsg("场景读取失败：" + String(e));
+    } finally {
+      setBusy("");
+    }
+  }
+  function updateSceneTf(patch: Partial<SceneTransform>) {
+    if (!s) return;
+    const next = s.applySceneTransform(patch);
+    if (next) setSceneTf({ ...next });
+  }
+  function clearScene() {
+    s?.clearSceneAsset();
+    setSceneName("");
+    setSceneTf({ ...DEFAULT_SCENE_TRANSFORM });
+  }
   const [physCat, setPhysCat] = useState<PhysicsCategory>("cloth");
   const [physChain, setPhysChain] = useState<string | null>(null);
   const [physHighlight, setPhysHighlight] = useState<string | null>(null);
@@ -745,6 +783,17 @@ export default function App() {
         onChange={(e) => {
           const f = e.target.files?.[0];
           if (f) importPhysFile(f);
+          e.target.value = "";
+        }}
+      />
+      <input
+        hidden
+        type="file"
+        multiple
+        accept=".glb,.gltf,.fbx,.obj,.mtl,.bin,.png,.jpg,.jpeg,.webp,.tga,.bmp"
+        ref={sceneInput}
+        onChange={(e) => {
+          void loadSceneFiles(e.target.files);
           e.target.value = "";
         }}
       />
@@ -2219,6 +2268,117 @@ export default function App() {
             })}
             {p.background !== "transparent" && swatch("bg", "背景色")}
             {p.background === "gradient" && swatch("bg2", "底部颜色")}
+          </article>
+          <article className="scene-card" aria-label="3D 场景">
+            <h3>
+              <Layers />
+              3D 场景
+            </h3>
+            <div className="segments">
+              <button
+                onClick={() => sceneInput.current?.click()}
+                disabled={!!busy}
+              >
+                {sceneName ? "更换场景" : "导入场景"}
+              </button>
+              {sceneName && (
+                <>
+                  <button
+                    className={sceneTf.visible ? "chosen" : ""}
+                    aria-pressed={sceneTf.visible}
+                    onClick={() => updateSceneTf({ visible: !sceneTf.visible })}
+                  >
+                    {sceneTf.visible ? "隐藏场景" : "显示场景"}
+                  </button>
+                  <button onClick={clearScene}>清空场景</button>
+                </>
+              )}
+            </div>
+            {sceneName ? (
+              <>
+                <p className="simple-tip">当前场景：{sceneName}</p>
+                <label className="slider">
+                  <span>缩放</span>
+                  <input
+                    type="range"
+                    min={0.1}
+                    max={5}
+                    step={0.05}
+                    value={sceneTf.scale}
+                    onChange={(e) =>
+                      updateSceneTf({ scale: Number(e.target.value) })
+                    }
+                  />
+                  <output>{sceneTf.scale.toFixed(2)}×</output>
+                </label>
+                <label className="slider">
+                  <span>高度 Y</span>
+                  <input
+                    type="range"
+                    min={-3}
+                    max={3}
+                    step={0.05}
+                    value={sceneTf.y}
+                    onChange={(e) =>
+                      updateSceneTf({ y: Number(e.target.value) })
+                    }
+                  />
+                  <output>{sceneTf.y.toFixed(2)}</output>
+                </label>
+                <label className="slider">
+                  <span>左右 X</span>
+                  <input
+                    type="range"
+                    min={-5}
+                    max={5}
+                    step={0.05}
+                    value={sceneTf.x}
+                    onChange={(e) =>
+                      updateSceneTf({ x: Number(e.target.value) })
+                    }
+                  />
+                  <output>{sceneTf.x.toFixed(2)}</output>
+                </label>
+                <label className="slider">
+                  <span>前后 Z</span>
+                  <input
+                    type="range"
+                    min={-5}
+                    max={5}
+                    step={0.05}
+                    value={sceneTf.z}
+                    onChange={(e) =>
+                      updateSceneTf({ z: Number(e.target.value) })
+                    }
+                  />
+                  <output>{sceneTf.z.toFixed(2)}</output>
+                </label>
+                <label className="slider">
+                  <span>旋转 Y</span>
+                  <input
+                    type="range"
+                    min={-180}
+                    max={180}
+                    step={1}
+                    value={sceneTf.yawDeg}
+                    onChange={(e) =>
+                      updateSceneTf({ yawDeg: Number(e.target.value) })
+                    }
+                  />
+                  <output>{Math.round(sceneTf.yawDeg)}°</output>
+                </label>
+                <button
+                  className="ghost"
+                  onClick={() => updateSceneTf({ ...DEFAULT_SCENE_TRANSFORM })}
+                >
+                  重置变换
+                </button>
+              </>
+            ) : (
+              <p className="simple-tip">
+                可导入 GLB / glTF / FBX / OBJ 作为背景舞台，与人物同框渲染且不拉偏镜头。
+              </p>
+            )}
           </article>
           <article>
             <h3>

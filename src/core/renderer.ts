@@ -13,7 +13,12 @@ import { Lighting } from "./studioLighting";
 import { defaults, isStudio } from "./presets";
 import { resolvePresetWeights } from "./morphLabel";
 import { DEFAULT_WIND, type PhysicsConfig, type PickedPhysicsPart } from "./physicsConfig";
-import type { Params, WindConfig } from "./types";
+import {
+  DEFAULT_SCENE_TRANSFORM,
+  normalizeStage,
+  sanitizeSceneTransform,
+} from "./sceneStage";
+import type { Params, SceneTransform, WindConfig } from "./types";
 import { TurnTest } from "./turnTest";
 import { CharacterTurn, type TurnPose, type TurnTempo } from "./characterTurn";
 import { CollisionVisual } from "./collisionVisual";
@@ -40,6 +45,23 @@ type Model = ReturnType<typeof normalize> & {
   asset: Asset;
   m: ReturnType<typeof materials>;
 };
+type StageData = ReturnType<typeof normalizeStage> & {
+  asset: Asset;
+  m: ReturnType<typeof materials>;
+  transform: SceneTransform;
+};
+function stageParams(p: Params): Params {
+  return {
+    ...p,
+    skinSoftness: 0,
+    hairColor: 0,
+    fringeReveal: 0,
+    inferMetal: false,
+    metalEdits: null,
+    glowEdits: null,
+    outline: p.outline === "hull" ? "screen" : p.outline,
+  };
+}
 export class Studio {
   gl: T.WebGLRenderer;
   pipeline: Pipeline;
@@ -50,6 +72,7 @@ export class Studio {
     new T.PerspectiveCamera();
   controls: OrbitControls;
   data?: Model;
+  stage?: StageData;
   private piecePreview?: PiecePreview;
   private windVisual?: WindVisual;
   private collisionVisual?: CollisionVisual;
@@ -585,6 +608,9 @@ export class Studio {
       this.piecePreview,
       helper,
       debug,
+      this.stage
+        ? { m: this.stage.m, root: this.stage.pivot }
+        : undefined,
     );
     this.canvas.dataset.resources = JSON.stringify(this.gl.info.memory);
     this.canvas.dataset.modes = JSON.stringify(
@@ -685,6 +711,7 @@ export class Studio {
         this.data.pivot,
       );
       this.data.m.update(p);
+      this.stage?.m.update(stageParams(p));
       this.piecePreview?.dispose(); // 材质参数改变后按需重建着色副本
       this.syncLiveHead();
       this.lighting.apply(p, this.data.size, this.pipeline.hdr);
@@ -965,9 +992,68 @@ export class Studio {
     this.onPerf?.(0, 0);
     this.invalidate();
   }
+  setSceneAsset(asset: Asset) {
+    let info;
+    try {
+      info = normalizeStage(asset.model);
+    } catch (e) {
+      asset.mmd?.dispose();
+      dispose(asset.model);
+      asset.release();
+      throw e;
+    }
+    const m = materials(info.meshes, asset.warnings, info.bad > 0);
+    this.clearSceneAsset();
+    const transform = { ...DEFAULT_SCENE_TRANSFORM };
+    this.stage = { ...info, asset, m, transform };
+    this.stage.m.update(stageParams(this.p));
+    this.scene.add(info.pivot);
+    this.applySceneTransform(transform);
+    this.invalidate();
+    return transform;
+  }
+  applySceneTransform(next: Partial<SceneTransform>) {
+    const st = this.stage;
+    if (!st) return null;
+    st.transform = sanitizeSceneTransform(next, st.transform);
+    const { visible, scale, x, y, z, yawDeg } = st.transform;
+    st.pivot.visible = visible;
+    st.inner.scale.setScalar(st.baseScale * scale);
+    st.pivot.position.set(x, y, z);
+    st.pivot.rotation.y = T.MathUtils.degToRad(yawDeg);
+    st.pivot.updateMatrixWorld(true);
+    this.invalidate();
+    return st.transform;
+  }
+  getSceneInfo() {
+    const st = this.stage;
+    if (!st) return null;
+    return {
+      name: st.asset.name,
+      sha256: st.asset.hash,
+      files: st.asset.files,
+      resolveFiles: st.asset.resolveFiles,
+      transform: { ...st.transform },
+    };
+  }
+  clearSceneAsset() {
+    const st = this.stage;
+    if (st) {
+      this.scene.remove(st.pivot);
+      st.m.dispose();
+      st.asset.mmd?.dispose();
+      dispose(st.pivot);
+      if (st.asset.vrm) VRMUtils.deepDispose(st.asset.vrm.scene);
+      st.asset.release();
+      this.stage = undefined;
+      this.gl.renderLists.dispose();
+      this.invalidate();
+    }
+  }
   destroy() {
     this.observer.disconnect();
     this.clear();
+    this.clearSceneAsset();
     cancelAnimationFrame(this.raf);
     this.controls.dispose();
     this.canvas.removeEventListener("webglcontextlost", this.onLost);

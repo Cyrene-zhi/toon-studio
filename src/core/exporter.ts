@@ -108,6 +108,23 @@ export async function exportZip(s: Studio, progress: (label: string) => void) {
   try {
     restorePose = s.prepareExportPose();
     let i = 0;
+    const sceneInfo = s.getSceneInfo();
+    if (sceneInfo && sceneInfo.transform.visible) {
+      const sceneFiles = sceneInfo.resolveFiles
+        ? await sceneInfo.resolveFiles()
+        : sceneInfo.files;
+      manifest.environmentScene = {
+        name: sceneInfo.name,
+        sha256: sceneInfo.sha256,
+        files: sceneFiles,
+        transform: sceneInfo.transform,
+      };
+      if (p.background === "transparent")
+        manifest.warnings.push("已启用 3D 场景，透明背景可能被场景网格遮挡");
+    }
+    const stageArg = s.stage
+      ? { m: s.stage.m, root: s.stage.pivot }
+      : undefined;
     for (const name of Object.keys(views) as View[]) {
       progress(i + 1 + "/6 · " + labels[name]);
       await frame();
@@ -117,7 +134,20 @@ export async function exportZip(s: Studio, progress: (label: string) => void) {
       let result: ReturnType<typeof inspect> | undefined;
       for (let attempt = 0; attempt < 4; attempt++) {
         const { camera } = pose;
-        s.pipeline.render(s.scene, camera, d.m, p, n, n, samples, true);
+        s.pipeline.render(
+          s.scene,
+          camera,
+          d.m,
+          p,
+          n,
+          n,
+          samples,
+          true,
+          undefined,
+          undefined,
+          undefined,
+          stageArg,
+        );
         s.gl.readRenderTargetPixels(s.pipeline.output, 0, 0, n, n, buf);
         check();
         result = inspect(buf, n);
