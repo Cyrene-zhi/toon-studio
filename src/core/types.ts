@@ -101,6 +101,20 @@ export type Profile = {
   samples: number;
   auto: Tier;
 };
+export type SceneTransform = {
+  visible: boolean;
+  scale: number;
+  x: number;
+  y: number;
+  z: number;
+  yawDeg: number;
+};
+export type SceneManifestInfo = {
+  name: string;
+  sha256: string;
+  files: Record<string, string>;
+  transform: SceneTransform;
+};
 export type Manifest = {
   version: number;
   input: string;
@@ -112,4 +126,5 @@ export type Manifest = {
   materials: Report[];
   warnings: string[];
   views: Record<string, unknown>;
+  environmentScene?: SceneManifestInfo;
 };
