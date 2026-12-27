@@ -1,4 +1,6 @@
 import * as T from "three";
+import { pieceAt, PiecePreview, type Piece } from "./pieceSelection";
+import { MotionProbe, probePath, type MotionTrace, type TestTurn } from "./motionProbe";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { VRMUtils } from "@pixiv/three-vrm";
 import { probe, quality } from "./gpuProfile";
@@ -10,8 +12,13 @@ import { Pipeline } from "./outlinePass";
 import { Lighting } from "./studioLighting";
 import { defaults, isStudio } from "./presets";
 import { resolvePresetWeights } from "./morphLabel";
-import type { PhysicsConfig, PickedPhysicsPart } from "./physicsConfig";
-import type { Params } from "./types";
+import { DEFAULT_WIND, type PhysicsConfig, type PickedPhysicsPart } from "./physicsConfig";
+import type { Params, WindConfig } from "./types";
+import { TurnTest } from "./turnTest";
+import { CharacterTurn, type TurnPose, type TurnTempo } from "./characterTurn";
+import { CollisionVisual } from "./collisionVisual";
+import { WindVisual } from "./windVisual";
+import { WIND_EPS } from "./windField";
 export const views = {
   front: 0,
   three_quarter_left: -45,
@@ -43,6 +50,14 @@ export class Studio {
     new T.PerspectiveCamera();
   controls: OrbitControls;
   data?: Model;
+  private piecePreview?: PiecePreview;
+  private windVisual?: WindVisual;
+  private collisionVisual?: CollisionVisual;
+  private showColliders = false;
+  setCollisionDebug(on: boolean) {
+    this.showColliders = on;
+    this.invalidate();
+  }
   p = defaults;
   active: View = "front";
   observer: ResizeObserver;
@@ -116,15 +131,155 @@ export class Studio {
     this.warn("WebGL 已恢复，请重新导出");
     this.resize();
   };
+  private probe?: MotionProbe;
+  private turn?: TurnTest | CharacterTurn;
+  get characterTurning() { return this.turn instanceof CharacterTurn; }
+  get facingBack() { return Math.cos(this.manualYaw + T.MathUtils.degToRad(this.turntableYaw)) < 0; }
+  startCharacterTurn(direction: 1 | -1, tempo: TurnTempo) {
+    const d = this.data, rig = d?.asset.mmd?.turnRig;
+    if (!d || !rig || this.busy || this.lost || this.turn) return;
+    this.stopProbe();
+    this.spinDragging = false;
+    this.spinVel = this.manualSpinOmega = 0;
+    this.turn = new CharacterTurn(this.manualYaw, direction, tempo, rig, d.asset.model, d.pivot);
+    this.lastFrame = 0;
+    this.onTurn?.("running");
+    this.invalidate();
+  }
+  onTurn?: (state: "running" | "paused" | "idle") => void;
+  startTurn(degrees: 180 | 360, direction: 1 | -1, speed: 90 | 180 | 270) {
+    if (!this.data?.asset.mmd || this.busy || this.lost) return;
+    this.stopProbe();
+    this.spinDragging = false;
+    this.spinVel = this.manualSpinOmega = 0;
+    this.cancelTurn();
+    this.turn = new TurnTest(
+      this.manualYaw,
+      T.MathUtils.degToRad(degrees * direction),
+      T.MathUtils.degToRad(speed),
+    );
+    this.lastFrame = 0;
+    this.onTurn?.("running");
+    this.invalidate();
+  }
+  pauseTurn() {
+    if (!this.turn) return;
+    this.turn.paused = !this.turn.paused;
+    this.lastFrame = 0;
+    this.onTurn?.(this.turn.paused ? "paused" : "running");
+    this.invalidate();
+  }
+  cancelTurn() {
+    if (!this.turn) return;
+    const interrupted = this.turn instanceof CharacterTurn && this.turn.time < this.turn.duration
+      ? this.turn : undefined;
+    this.turn = undefined;
+    this.manualSpinOmega = 0;
+    if (interrupted && this.data?.asset.mmd) {
+      // A cancelled step must not leave a knee raised in frozen/idle-off mode.
+      const { pivot } = this.data;
+      const mmd = this.data.asset.mmd;
+      pivot.position.copy(interrupted.stanceAt(this.manualYaw));
+      pivot.updateMatrixWorld(true);
+      mmd.resetSecondary();
+      mmd.update(0, {
+        idle: true, runActions: false, standPose: this.p.standPose,
+        strength: this.p.idle ? this.p.idleStrength : 0, lookAt: false, blink: false,
+      }, this.camera, pivot);
+    }
+    this.data?.asset.mmd?.setSpinOmega(0);
+    this.data?.asset.mmd?.setSpinActive(false);
+    this.onTurn?.("idle");
+  }
+  setManualEyeGaze(yaw: number, pitch: number) {
+    this.data?.asset.mmd?.setManualEyeGaze(yaw, pitch);
+    this.invalidate();
+  }
+  clearManualEyeGaze() {
+    this.data?.asset.mmd?.clearManualEyeGaze();
+    this.invalidate();
+  }
+  pickEyes(x: number, y: number) {
+    const mmd = this.data?.asset.mmd;
+    if (!mmd?.rigSummary.eyes) return false;
+    const left = new T.Vector3(),
+      right = new T.Vector3();
+    if (!mmd.getEyePositions(left, right)) {
+      const slot = this.pickMmdSlot(x, y);
+      const label = slot === undefined ? "" : (this.data?.m.reports[slot]?.name ?? "");
+      return /^(?:(?:mi_)?eye|瞳|目|白目|虹彩|iris|pupil)\d*$/i.test(label);
+    }
+    const center = new T.Vector3(),
+      forward = new T.Vector3();
+    if (
+      !mmd.getHeadBasis(center, forward) ||
+      forward.dot(this.camera.getWorldDirection(center)) >= -0.25
+    )
+      return false;
+    const bounds = this.canvas.getBoundingClientRect();
+    const point = (p: T.Vector3) => {
+      p.project(this.camera);
+      return new T.Vector2(
+        bounds.left + ((1 + p.x) * bounds.width) / 2,
+        bounds.top + ((1 - p.y) * bounds.height) / 2,
+      );
+    };
+    const a = point(left),
+      b = point(right),
+      cursor = new T.Vector2(x, y);
+    return Math.min(a.distanceTo(cursor), b.distanceTo(cursor)) < Math.max(5, 0.42 * a.distanceTo(b));
+  }
+  onTrace?: (result: MotionTrace | "running" | null) => void;
+  physicsOnly = false;
+
+  setPhysicsOnly(enabled: boolean) {
+    this.stopProbe();
+    this.physicsOnly = enabled;
+    if (!enabled && !this.p.idle && !this.turn) this.poseForExport();
+    this.invalidate();
+  }
+
+  startProbe(kind: TestTurn, chains: {key: string; label: string}[]) {
+    const d = this.data;
+    const mmd = d?.asset.mmd;
+    if (!d || !mmd || this.busy || this.lost) return;
+    const options = chains.map(c => ({
+      label: c.label,
+      path: probePath(d.asset.model, mmd.getChainBoneIndices(c.key)),
+    })).sort((a,b) => b.path.length - a.path.length);
+    const target = options[0];
+    if (!target?.path.length) return;
+    this.stopProbe();
+    this.spinDragging = false;
+    this.manualSpinOmega = this.spinVel = 0;
+    this.cancelTurn();
+    this.probe = new MotionProbe(d.pivot, mmd, kind, d.size.y || 1, target.path, target.label);
+    this.onTrace?.("running");
+    this.invalidate();
+  }
+
+  stopProbe(result: MotionTrace | null = null) {
+    if (!this.probe) return;
+    this.probe.restore();
+    this.probe = undefined;
+    this.poseForExport();
+    this.onTrace?.(result);
+    if (!result) this.invalidate();
+  }
+
   private animating() {
     return (
       !this.busy &&
       !this.lost &&
       !!this.data &&
-      ((this.p.idle && !!this.data.asset.mmd) ||
-        this.p.turntable ||
-        this.spinDragging ||
-        Math.abs(this.spinVel) > 0.002)
+      (!!this.data.asset.mmd?.gazePending ||
+        (this.turn
+          ? !this.turn.paused
+          : !!this.probe ||
+            ((this.p.idle || this.physicsOnly) && !!this.data.asset.mmd) ||
+            this.p.turntable ||
+            this.spinDragging ||
+            Math.abs(this.spinVel) > 0.002))
     );
   }
   private syncPivotYaw() {
@@ -147,7 +302,9 @@ export class Studio {
     // 切换模式不重置 manualYaw / turntableYaw / camera，画面无缝衔接。
   }
   beginSpinDrag() {
+    this.stopProbe();
     if (this.dragMode !== "spin") return;
+    this.cancelTurn();
     this.spinDragging = true;
     this.lastSpinMoveAt = performance.now();
     this.data?.asset.mmd?.setSpinActive(true);
@@ -189,15 +346,40 @@ export class Studio {
     this.invalidate();
   }
   resetSpin() {
+    this.stopProbe();
+    this.cancelTurn();
     this.turntableYaw = 0;
     this.manualYaw = 0;
     this.spinVel = 0;
     this.manualSpinOmega = 0;
     this.spinDragging = false;
+    this.data?.pivot.position.set(0, 0, 0);
     this.data?.asset.mmd?.resetSecondary();
     this.syncPivotYaw();
     this.syncLiveHead();
     this.invalidate();
+  }
+  // 临时归正舞台的 Y 轴，保持定格的局部骨骼不变，六个视角共用同一帧。
+  prepareExportPose() {
+    this.stopProbe();
+    const d = this.data;
+    const mmd = d?.asset.mmd;
+    if (d && mmd && (d.pivot.position.lengthSq() > 1e-12 || mmd.action?.active || this.turn || (!this.p.idle && this.p.standPose) || mmd.windReleasing || mmd.getWindConfig().strength > WIND_EPS)) {
+      const yaw = d.pivot.rotation.y, offset = d.pivot.position.clone();
+      d.pivot.position.set(0, offset.y, 0);
+      d.pivot.rotation.y = T.MathUtils.degToRad(this.p.frontYaw);
+      d.pivot.updateMatrixWorld(true);
+      this.syncLiveHead();
+      return () => {
+        d.pivot.position.copy(offset);
+        d.pivot.rotation.y = yaw;
+        d.pivot.updateMatrixWorld(true);
+        this.syncLiveHead();
+        this.lastFrame = 0;
+      };
+    }
+    this.resetSpin();
+    this.poseForExport();
   }
   poseForExport() {
     const d = this.data;
@@ -254,10 +436,31 @@ export class Studio {
   private tick = (now: number) => {
     this.raf = 0;
     if (this.busy || this.lost) return;
-    const dt = this.lastFrame ? Math.min(0.1, Math.max(0, (now - this.lastFrame) / 1000)) : 0;
+    const dt = this.lastFrame
+      ? Math.min(this.turn ? 0.05 : 0.1, Math.max(0, (now - this.lastFrame) / 1000))
+      : 0;
     this.lastFrame = now;
     const d = this.data;
-    if (d) {
+    const preview = this.probe;
+    let finishTurn = false;
+    let turnPose: TurnPose | undefined;
+    if (preview) {
+      const result = preview.advance(dt, this.camera, this.p.standPose);
+      if (result) this.stopProbe(result);
+      this.syncLiveHead();
+    } else if (this.turn) {
+      const frame = this.turn instanceof CharacterTurn
+        ? this.turn.advance(dt)
+        : { ...this.turn.advance(dt), pose: undefined };
+      if (frame.pose) {
+        turnPose = frame.pose;
+        d?.pivot.position.copy(frame.position);
+      }
+      this.manualYaw = frame.yaw;
+      this.manualSpinOmega = frame.omega;
+      finishTurn = frame.finished;
+      this.syncPivotYaw();
+    } else if (d) {
       if (this.spinDragging) {
         // 按住停手超过 45ms 时平滑衰减角速度，防止静止按住时衣服持续被甩。
         if (performance.now() - this.lastSpinMoveAt > 45) {
@@ -271,8 +474,7 @@ export class Studio {
         }
         if (Math.abs(this.spinVel) > 0.002) {
           this.manualYaw += this.spinVel * dt;
-          if (Math.abs(this.manualYaw) > Math.PI * 2)
-            this.manualYaw %= Math.PI * 2;
+          if (Math.abs(this.manualYaw) > Math.PI * 2) this.manualYaw %= Math.PI * 2;
           this.spinVel *= Math.exp(-dt * 3.6);
           if (Math.abs(this.spinVel) <= 0.002) this.spinVel = 0;
           this.manualSpinOmega = this.spinVel;
@@ -280,28 +482,33 @@ export class Studio {
           this.manualSpinOmega = 0;
         }
       }
-      if (this.p.turntable || this.spinDragging || this.manualSpinOmega !== 0)
-        this.syncPivotYaw();
+      if (this.p.turntable || this.spinDragging || this.manualSpinOmega !== 0) this.syncPivotYaw();
     }
-    if (d?.asset.mmd && this.p.idle) {
+    if (
+      !preview &&
+      d?.asset.mmd &&
+      !this.turn?.paused &&
+      (this.p.idle || this.physicsOnly || this.turn)
+    ) {
       d.asset.mmd.setSpinOmega(this.manualSpinOmega);
-      d.asset.mmd.setSpinActive(
-        this.spinDragging || Math.abs(this.manualSpinOmega) > 0.05,
-      );
+      d.asset.mmd.setSpinActive(this.spinDragging || Math.abs(this.manualSpinOmega) > 0.05);
       d.asset.mmd.update(
         dt,
         {
-          idle: this.p.idle,
-          standPose: this.p.standPose,
-          lookAt: this.p.lookAt,
-          blink: this.p.blink,
-          strength: this.p.idleStrength,
+          idle: true,
+          runActions: this.p.idle,
+          turnPose,
+          standPose: !!turnPose || this.p.standPose,
+          lookAt: this.p.idle && this.p.lookAt,
+          blink: this.p.idle && this.p.blink,
+          strength: this.p.idle ? this.p.idleStrength : 0,
         },
         this.camera,
         d.pivot,
       );
       this.syncLiveHead();
-    }
+    } else if (!preview && d?.asset.mmd?.gazePending) d.asset.mmd.stepPausedGaze(dt, d.pivot);
+    if (finishTurn) this.cancelTurn();
     const drawStart = performance.now();
     this.draw();
     const drawCost = performance.now() - drawStart;
@@ -318,7 +525,7 @@ export class Studio {
         this.perfMs = 0;
         this.perfTime = now;
       }
-      this.raf = requestAnimationFrame(this.tick);
+      this.invalidate();
     } else {
       this.lastFrame = 0;
       this.perfFrames = 0;
@@ -334,6 +541,7 @@ export class Studio {
     this.data.asset.mmd.addImpulse(dx, dy);
   }
   resetPose() {
+    this.stopProbe();
     const d = this.data;
     if (!d?.asset.mmd) return;
     d.asset.mmd.resetPose();
@@ -353,6 +561,18 @@ export class Studio {
       gl.clear();
       return;
     }
+    const mmd = data.asset.mmd;
+    const cfg = mmd?.getWindConfig();
+    let helper: WindVisual | undefined;
+    if (mmd && cfg?.showVisual && cfg.strength > WIND_EPS) {
+      helper = this.windVisual ??= new WindVisual();
+      helper.update(cfg, data.pivot, mmd.windHeight > 0 ? mmd.windHeight : data.size.y, data.size.y, mmd.simulationTime);
+    }
+    let debug: CollisionVisual | undefined;
+    if (this.showColliders && mmd && cfg) {
+      debug = this.collisionVisual ??= new CollisionVisual();
+      debug.update(mmd, data.pivot, cfg, data.size.y);
+    }
     this.pipeline.render(
       this.scene,
       camera,
@@ -361,6 +581,10 @@ export class Studio {
       this.canvas.width,
       this.canvas.height,
       quality(this.profile, p).samples,
+      false,
+      this.piecePreview,
+      helper,
+      debug,
     );
     this.canvas.dataset.resources = JSON.stringify(this.gl.info.memory);
     this.canvas.dataset.modes = JSON.stringify(
@@ -398,6 +622,7 @@ export class Studio {
     );
     this.clear();
     this.data = { ...info, asset, m };
+    asset.mmd?.setWindConfig(DEFAULT_WIND);
     this.scene.add(info.pivot);
     this.active = "front";
     this.turntableYaw = 0;
@@ -418,6 +643,7 @@ export class Studio {
     this.reset();
   }
   apply(p: Params) {
+    this.stopProbe();
     if (p.metalEdits && p.metalEdits.hash !== this.data?.asset.hash)
       p = { ...p, metalEdits: null };
     if (p.glowEdits && p.glowEdits.hash !== this.data?.asset.hash)
@@ -434,26 +660,32 @@ export class Studio {
     if (this.data?.asset.mmd) {
       const mmd = this.data.asset.mmd;
       mmd.setCombo(
-        resolvePresetWeights(mmd.expressions, p.expressionPreset),
+        resolvePresetWeights(
+          mmd.expressions,
+          p.expressionPreset,
+          mmd.unsafePresetIndices,
+        ),
         p.expression >= 0 ? 1 : p.strength,
       );
       mmd.set(p.expression, p.strength);
     }
     if (this.data) {
       this.syncPivotYaw();
-      this.data.asset.mmd?.update(
+      if (!this.turn) this.data.asset.mmd?.update(
         0,
         {
-          idle: p.idle,
+          idle: p.idle || this.physicsOnly,
+          runActions: p.idle,
           standPose: p.standPose,
-          lookAt: p.lookAt,
-          blink: p.blink,
-          strength: p.idleStrength,
+          lookAt: p.idle && p.lookAt,
+          blink: p.idle && p.blink,
+          strength: p.idle || this.data.asset.mmd?.action?.seeking ? p.idleStrength : 0,
         },
         this.camera,
         this.data.pivot,
       );
       this.data.m.update(p);
+      this.piecePreview?.dispose(); // 材质参数改变后按需重建着色副本
       this.syncLiveHead();
       this.lighting.apply(p, this.data.size, this.pipeline.hdr);
     }
@@ -606,13 +838,40 @@ export class Studio {
       ? this.data.pivot.worldToLocal(hit.point).toArray()
       : null;
   }
+  pickPiece(x: number, y: number, cycleAfter?: Piece) {
+    if (!this.data?.asset.mmd) return;
+    const preview = this.piecePreview;
+    // 最近面优先。Alt 逐件穿过重叠层，跳过同一物件的背面和折叠处。
+    const found = new Set<Piece>();
+    for (const hit of this.rayHits(x, y).hits) {
+      if (preview?.isolated && !preview.includes(hit)) continue;
+      const item = pieceAt(hit);
+      if (!item || found.has(item)) continue;
+      if (!cycleAfter || found.has(cycleAfter)) return item;
+      found.add(item);
+    }
+    return found.values().next().value;
+  }
+  previewPieces(pieces: Piece[], isolated: boolean) {
+    this.piecePreview?.dispose();
+    this.piecePreview = pieces.length && this.data?.meshes.includes(pieces[0].mesh)
+      ? new PiecePreview(pieces, isolated)
+      : undefined;
+    this.invalidate();
+  }
   pickMmdSlot(x: number, y: number) {
     if (!this.data?.asset.mmd) return;
     return this.hit(x, y)?.face?.materialIndex;
   }
+  setWindConfig(cfg: WindConfig) {
+    this.data?.asset.mmd?.setWindConfig(cfg);
+    this.invalidate();
+  }
   setPhysicsConfig(cfg: PhysicsConfig) {
+    this.stopProbe();
     this.data?.asset.mmd?.setPhysicsConfig(cfg);
-    if (!this.p.idle) this.poseForExport();
+    if (!this.p.idle && !this.physicsOnly && !this.turn) this.poseForExport();
+    this.invalidate();
   }
   pickPhysicsPart(
     x: number,
@@ -674,6 +933,15 @@ export class Studio {
     return null;
   }
   clear() {
+    this.cancelTurn();
+    this.stopProbe();
+    this.physicsOnly = false;
+    this.collisionVisual?.dispose();
+    this.collisionVisual=undefined;
+    this.windVisual?.dispose();
+    this.windVisual = undefined;
+    this.piecePreview?.dispose();
+    this.piecePreview = undefined;
     const d = this.data;
     if (d) {
       this.scene.remove(d.pivot);

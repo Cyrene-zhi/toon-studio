@@ -1,3 +1,4 @@
+import type { PiecePreview } from "./pieceSelection";
 import * as T from "three";
 import { FXAAShader } from "three/addons/shaders/FXAAShader.js";
 import type { Params } from "./types";
@@ -135,6 +136,9 @@ export class Pipeline {
     h: number,
     msaa: number,
     exporting = false,
+    selection?: PiecePreview,
+    wind?: T.Group,
+    debug?: T.Group,
   ) {
     const gl = this.gl;
     // 背面壳的 UV 与前侧孔洞不对齐，镂空模型改走深度与法线通道。
@@ -157,10 +161,13 @@ export class Pipeline {
     for (const t of [this.main, this.mix, this.aa]) t.setSize(w, h);
     this.aux.setSize(needAux ? w : 1, needAux ? h : 1);
     if (exporting) this.output.setSize(w, h);
+    const preview = exporting ? undefined : selection;
+    const helper = exporting ? undefined : wind;
+    const wire = exporting ? undefined : debug;
     gl.setClearColor(0, 0);
     try {
       const reveal = m.reveal(camera, p);
-      if (reveal > 0) {
+      if (reveal > 0 && !preview?.isolated) {
         this.lines.setSize(w, h);
         m.linePass(true);
         gl.setRenderTarget(this.lines);
@@ -170,7 +177,14 @@ export class Pipeline {
       } else if (!isPortrait(p.preset)) this.lines.setSize(1, 1);
       gl.setRenderTarget(this.main);
       m.use("main");
+      preview?.begin();
+      // 流线不参与透发线稿、描边壳、深度法线和任何导出通道。
+      if (helper) scene.add(helper);
+      if (wire) scene.add(wire);
       gl.render(scene, camera);
+      helper?.removeFromParent();
+      wire?.removeFromParent();
+      preview?.afterColor();
       if (p.outline === "hull") {
         m.use("hull");
         gl.autoClear = false;
@@ -183,6 +197,9 @@ export class Pipeline {
         gl.render(scene, camera);
       }
     } finally {
+      helper?.removeFromParent();
+      wire?.removeFromParent();
+      preview?.restore();
       m.linePass(false);
       gl.autoClear = true;
       m.use("main");

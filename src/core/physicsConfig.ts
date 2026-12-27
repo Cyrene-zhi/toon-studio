@@ -1,3 +1,28 @@
+import type { WindConfig } from "./types";
+
+// 风场属于当前舞台，不写入以模型哈希为键的物理配方。
+export const WIND_PRESETS = { off: 0, breeze: 0.28, fresh: 0.6, strong: 0.95 } as const;
+export const DEFAULT_WIND: Readonly<WindConfig> = {
+  preset: "off", strength: 0, azimuthDeg: 0, pitchDeg: 5,
+  gustiness: 0.55, space: "world", showVisual: true,
+};
+
+export function sanitizeWindConfig(cfg: Partial<WindConfig>): WindConfig {
+  const limit = (v: number | undefined, lo: number, hi: number, fallback: number) =>
+    typeof v === "number" && Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : fallback;
+  const preset = cfg.preset && Object.hasOwn(WIND_PRESETS, cfg.preset) ? cfg.preset : "off";
+  const strength = limit(cfg.strength, 0, 1, WIND_PRESETS[preset]);
+  return {
+    preset: strength === 0 ? "off" : strength < 0.44 ? "breeze" : strength < 0.775 ? "fresh" : "strong",
+    strength,
+    azimuthDeg: limit(cfg.azimuthDeg, 0, 360, 0),
+    pitchDeg: limit(cfg.pitchDeg, -25, 45, DEFAULT_WIND.pitchDeg),
+    gustiness: limit(cfg.gustiness, 0, 1, DEFAULT_WIND.gustiness),
+    space: cfg.space === "model" ? "model" : "world",
+    showVisual: typeof cfg.showVisual === "boolean" ? cfg.showVisual : true,
+  };
+}
+
 export type PhysicsCategory =
   | "cloth"
   | "hanging"
@@ -6,7 +31,12 @@ export type PhysicsCategory =
   | "bangs"
   | "chest";
 
-export type PartFeel = {
+// 旧配方没有这些字段。按分类补默认值，单链只覆盖显式设置的项。
+const motionDefaults = {
+  windSens: 1, orbit: 1, fanOut: 0, tipLag: 1, shape: 1, verticalDamping: 1,
+  drape: 0.68, wave: 0.65, spread: 0.35,
+};
+export type PartFeel = typeof motionDefaults & {
   /** 摆动大小（越小越稳，越大飘得越开） */
   swing: number;
   /** 稳重程度（0=软弹像果冻，1=利落像真布料） */
@@ -29,7 +59,7 @@ export type PhysicsConfig = {
 
 export type PhysicsPartInfo = {
   categories: { id: PhysicsCategory; count: number }[];
-  chains: { key: string; label: string; rawName: string; category: PhysicsCategory }[];
+  chains: { key: string; label: string; rawName: string; category: PhysicsCategory; supportsOrbit?: boolean; supportsDrape?: boolean; supportsLag?: boolean }[];
 };
 
 /** 保留旧版把长飘带归入头发时保存的单链设置。 */
@@ -78,12 +108,12 @@ export const CATEGORY_ORDER: PhysicsCategory[] = [
 
 // 默认偏「利落真布料」，避免低阻尼果冻式来回晃动。
 export const DEFAULT_CATEGORY_FEEL: Record<PhysicsCategory, PartFeel> = {
-  cloth: { swing: 0.9, steady: 0.78, snappy: 1.15, weight: 0.85, link: 1.15, breeze: 0.55 },
-  hanging: { swing: 0.95, steady: 0.68, snappy: 1.0, weight: 1.05, link: 1.0, breeze: 0.7 },
-  tail: { swing: 0.9, steady: 0.72, snappy: 1.1, weight: 0.9, link: 1.0, breeze: 0.75 },
-  hair: { swing: 0.95, steady: 0.8, snappy: 1.0, weight: 0.95, link: 1.0, breeze: 0.45 },
-  bangs: { swing: 0.8, steady: 0.82, snappy: 1.15, weight: 0.75, link: 1.0, breeze: 0.45 },
-  chest: { swing: 0.8, steady: 0.74, snappy: 1.05, weight: 1.0, link: 1.0, breeze: 0 },
+  cloth: { ...motionDefaults, swing: 0.9, steady: 0.78, snappy: 1.15, weight: 0.85, link: 1.15, breeze: 0.55 },
+  hanging: { ...motionDefaults, swing: 0.95, steady: 0.68, snappy: 1.0, weight: 1.05, link: 1.0, breeze: 0.7 },
+  tail: { ...motionDefaults, swing: 0.9, steady: 0.72, snappy: 1.1, weight: 0.9, link: 1.0, breeze: 0.75 },
+  hair: { ...motionDefaults, swing: 0.95, steady: 0.8, snappy: 1.0, weight: 0.95, link: 1.0, breeze: 0.45 },
+  bangs: { ...motionDefaults, swing: 0.8, steady: 0.82, snappy: 1.15, weight: 0.75, link: 1.0, breeze: 0.45 },
+  chest: { ...motionDefaults, swing: 0.8, steady: 0.74, snappy: 1.05, weight: 1.0, link: 1.0, breeze: 0 },
 };
 
 export type FeelPreset = {
@@ -98,25 +128,25 @@ export const FEEL_PRESETS: FeelPreset[] = [
     id: "crisp",
     label: "利落布料",
     hint: "不晃成一团，像真裙子",
-    feel: { swing: 0.9, steady: 0.78, snappy: 1.15, weight: 0.85, link: 1.15, breeze: 0.55 },
+    feel: { ...motionDefaults, swing: 0.9, steady: 0.78, snappy: 1.15, weight: 0.85, link: 1.15, breeze: 0.55 },
   },
   {
     id: "sheer",
     label: "轻盈薄纱",
     hint: "轻飘舒展，适合长纱",
-    feel: { swing: 1.25, steady: 0.62, snappy: 0.85, weight: 0.45, link: 0.75, breeze: 1.1 },
+    feel: { ...motionDefaults, swing: 1.25, steady: 0.62, snappy: 0.85, weight: 0.45, link: 0.75, breeze: 1.1 },
   },
   {
     id: "heavy",
     label: "厚实挺括",
     hint: "稳重克制，适合外套蓬裙",
-    feel: { swing: 0.65, steady: 0.9, snappy: 1.35, weight: 1.15, link: 1.45, breeze: 0.25 },
+    feel: { ...motionDefaults, swing: 0.65, steady: 0.9, snappy: 1.35, weight: 1.15, link: 1.45, breeze: 0.25 },
   },
   {
     id: "bouncy",
     label: "软弹动画",
     hint: "晃动更活泼，偏卡通感",
-    feel: { swing: 1.3, steady: 0.3, snappy: 0.9, weight: 0.95, link: 0.85, breeze: 1.1 },
+    feel: { ...motionDefaults, swing: 1.3, steady: 0.3, snappy: 0.9, weight: 0.95, link: 0.85, breeze: 1.1 },
   },
 ];
 
@@ -139,6 +169,15 @@ export function clampFeel(partial: Partial<PartFeel>, fallback: PartFeel): PartF
   const num = (v: unknown, def: number, lo: number, hi: number) =>
     typeof v === "number" && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : def;
   return {
+    windSens: num(partial.windSens, fallback.windSens ?? 1, 0, 2),
+    orbit: num(partial.orbit, fallback.orbit, 0, 1.5),
+    fanOut: num(partial.fanOut, fallback.fanOut, 0, 1),
+    tipLag: num(partial.tipLag, fallback.tipLag, 0, 2),
+    shape: num(partial.shape, fallback.shape, 0.25, 1.5),
+    verticalDamping: num(partial.verticalDamping, fallback.verticalDamping, 0, 2),
+    drape: num(partial.drape, fallback.drape, 0, 1.5),
+    wave: num(partial.wave, fallback.wave, 0, 2),
+    spread: num(partial.spread, fallback.spread, 0, 1.5),
     swing: num(partial.swing, fallback.swing, 0.2, 2.0),
     steady: num(partial.steady, fallback.steady, 0.0, 1.0),
     snappy: num(partial.snappy, fallback.snappy, 0.5, 1.8),
@@ -179,18 +218,10 @@ export function sanitizePhysicsConfig(raw: unknown): PhysicsConfig {
       if (!val || typeof val !== "object" || key.length > 160) continue;
       const v = val as Partial<PartFeel>;
       const clean: Partial<PartFeel> = {};
-      if (typeof v.swing === "number" && Number.isFinite(v.swing))
-        clean.swing = Math.min(2, Math.max(0.2, v.swing));
-      if (typeof v.steady === "number" && Number.isFinite(v.steady))
-        clean.steady = Math.min(1, Math.max(0, v.steady));
-      if (typeof v.snappy === "number" && Number.isFinite(v.snappy))
-        clean.snappy = Math.min(1.8, Math.max(0.5, v.snappy));
-      if (typeof v.weight === "number" && Number.isFinite(v.weight))
-        clean.weight = Math.min(2, Math.max(0, v.weight));
-      if (typeof v.link === "number" && Number.isFinite(v.link))
-        clean.link = Math.min(2, Math.max(0, v.link));
-      if (typeof v.breeze === "number" && Number.isFinite(v.breeze))
-        clean.breeze = Math.min(2, Math.max(0, v.breeze));
+      const bounded = clampFeel(v, DEFAULT_CATEGORY_FEEL.hair);
+      for (const field of Object.keys(bounded) as (keyof PartFeel)[]) {
+        if (Number.isFinite(v[field])) clean[field] = bounded[field];
+      }
       if (Object.keys(clean).length) out.chains[key] = clean;
     }
   }

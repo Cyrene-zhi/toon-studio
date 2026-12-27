@@ -104,9 +104,9 @@ export async function exportZip(s: Studio, progress: (label: string) => void) {
     minHits = Math.max(16, Math.floor(n * n * 0.0005));
   s.busy = true;
   s.controls.enabled = false;
-  s.resetSpin();
+  let restorePose: (() => void) | undefined;
   try {
-    s.poseForExport();
+    restorePose = s.prepareExportPose();
     let i = 0;
     for (const name of Object.keys(views) as View[]) {
       progress(i + 1 + "/6 · " + labels[name]);
@@ -187,6 +187,7 @@ export async function exportZip(s: Studio, progress: (label: string) => void) {
       d.asset.name.replace(/\.[^.]+$/, "") + "_" + p.preset + ".zip",
     );
   } finally {
+    restorePose?.();
     sheet.width = sheet.height = 0;
     viewCanvas.width = viewCanvas.height = 0;
     s.pipeline.output.setSize(1, 1);

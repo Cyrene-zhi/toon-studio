@@ -10,7 +10,7 @@ try {
   const compiled = join(tmp, "rig.mjs");
   await build({
     stdin: {
-      contents: 'export { createMmdMotion } from "./src/core/mmdMotion.ts"; export * as T from "three";',
+      contents: 'export { MotionProbe, probePath } from "./src/core/motionProbe.ts"; export { createMmdMotion } from "./src/core/mmdMotion.ts"; export * as T from "three";',
       resolveDir: fileURLToPath(new URL("../", import.meta.url)),
       loader: "ts",
     },
@@ -19,7 +19,7 @@ try {
     format: "esm",
     outfile: compiled,
   });
-  const { T, createMmdMotion } = await import(pathToFileURL(compiled).href);
+  const { T, createMmdMotion, MotionProbe, probePath } = await import(pathToFileURL(compiled).href);
 
   const root = new T.Group();
   const bones = [], info = [], vertices = [], faces = [], materials = [], rigidBodies = [];
@@ -114,6 +114,37 @@ try {
   root.rotation.y = 0;
   motion.update(0, still, camera, root);
   assert.deepEqual(pose(), staticPose, "static pose must be independent of previous motion");
+  // 同一输入在不同显示帧率下必须重放相同的物理轨迹。
+  const mesh = new T.SkinnedMesh();
+  mesh.skeleton = new T.Skeleton(bones);
+  const path = probePath(mesh, [...hair, ...bangs]);
+  assert.deepEqual(path.map(b => b.name), hair.map(i => bones[i].name));
+  const replay = (kind, fps) => {
+    const probe = new MotionProbe(root, motion, kind, 1.8, path, "hair");
+    let result;
+    for (let i = 0; !result && i < fps * 6; i++)
+      result = probe.advance(1 / fps, camera, false);
+    assert(result);
+    assert(result.samples.flat().every(Number.isFinite));
+    assert(Math.max(...result.samples.map(row => row[2])) > 1, "tip should move with idle suppressed");
+    assert(Math.max(...result.samples.map(row => row[0])) < 1e-5, "root drifted");
+    probe.restore();
+    assert.equal(root.rotation.y, 0);
+    return result;
+  };
+  const fast = replay("快转", 60);
+  for (const rate of [30, 120]) assert.deepEqual(replay("快转", rate), fast);
+  for (const kind of ["慢转", "左右"]) replay(kind, 60);
+  const cfg = motion.getPhysicsConfig();
+  const key = motion.pickPhysicsBone(hair[0]).chainKey;
+  cfg.chains[key] = {orbit: 0};
+  motion.setPhysicsConfig(cfg);
+  const peak = result => Math.max(...result.samples.map(row => row[2]));
+  assert(peak(fast) > peak(replay("快转", 60)), "orbit gain should increase tip sweep");
+  cfg.chains[key] = {tipLag: 0};
+  motion.setPhysicsConfig(cfg);
+  assert.notDeepEqual(replay("快转", 60).samples, fast.samples, "lag override has no effect");
+  assert.deepEqual(motion.getPhysicsConfig().chains[key], {tipLag: 0});
   motion.dispose();
   console.log("DRAPE PASS");
 } finally {

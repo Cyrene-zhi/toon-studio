@@ -1,3 +1,13 @@
+export type WindConfig = {
+  preset: "off" | "breeze" | "fresh" | "strong";
+  strength: number;
+  azimuthDeg: number;
+  pitchDeg: number;
+  gustiness: number;
+  space: "world" | "model";
+  showVisual: boolean;
+};
+
 import type { Vector3Tuple } from "three";
 export type Tier = "auto" | "lite" | "standard" | "high";
 export type MetalEdit = "full" | "gold" | "silver" | "off";

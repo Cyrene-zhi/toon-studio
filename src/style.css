@@ -31,6 +31,25 @@
   background: #edf3f3;
   max-width: 72%;
 }
+.action-tools { margin-bottom: 9px; }
+.action-tools select { padding: 4px 6px; background: #eef5f5; color: #245a5a; font-size: 12px; }
+.action-track { padding: 7px 9px 1px; background: #f1f6f6; border-radius: 8px; }
+.action-progress { display:flex; align-items:center; gap:7px; font-size:12px; }
+.action-progress input { min-width:0; flex:1; width:0; }
+.action-progress output { min-width: 34px; text-align: right; font-variant-numeric: tabular-nums; }
+.action-progress button { padding:5px; background:white; color:var(--accent); }
+.motion-tools { margin-bottom: 8px; }
+.motion-options { margin-top: 6px; padding: 9px; border-radius: 8px; background: #f1f6f6; }
+.motion-options .row { display: flex; gap: 6px; justify-content: space-between; margin: 0 0 7px; }
+.motion-options .row select { width: auto; min-width: 0; background: white; }
+.motion-options small { display: block; margin-top: 6px; line-height: 1.6; color: #536971; }
+.gaze-box { display:grid; grid-template-columns: 1fr auto; gap:12px; }
+.gaze-box button { display:block; width:100%; height:36px; color:var(--accent); }
+.gaze-pad { position:relative; touch-action:none; cursor:crosshair; border-radius:9px; border:1px solid #b2cbcc;
+  background:linear-gradient(#cbdfde,#cbdfde) center / 1px 100% no-repeat,
+    linear-gradient(#cbdfde,#cbdfde) center / 100% 1px no-repeat, white; }
+.gaze-pad span { position:absolute; width:13px; height:13px; transform:translate(-50%,-50%); border-radius:50%;
+  background:var(--accent); box-shadow:0 0 0 3px #17817a25; pointer-events:none; }
 .motion-bar {
   display: flex;
   gap: 7px;
@@ -189,6 +208,43 @@ h3 .perf {
   width: 24px;
   height: 24px;
   padding: 0;
+}
+.pick-modes {
+  position: absolute;
+  top: 94px;
+  right: 72px;
+  z-index: 2;
+  display: flex;
+  padding: 3px;
+  background: #ffffffef;
+  border: 1px solid #b9dcd9;
+  border-radius: 8px;
+  box-shadow: 0 3px 12px #354e5d14;
+}
+.pick-modes button {
+  padding: 5px 10px;
+  font-size: 12px;
+}
+.pick-modes button[aria-pressed="true"] {
+  background: #193f43;
+  color: white;
+}
+.piece-pill {
+  bottom: 108px;
+  width: max-content;
+  max-width: min(340px, calc(100% - 40px));
+}
+.piece-pill b {
+  max-width: 128px;
+}
+.piece-pill small {
+  flex-basis: 100%;
+  font-size: 11px;
+  color: #536370;
+}
+@media (max-width: 750px) {
+  .pick-modes { top: 70px; right: 54px; }
+  .piece-pill { bottom: 54px; left: 12px; max-width: calc(100% - 68px); }
 }
 .phys-pill {
   left: 20px;
@@ -1100,4 +1156,85 @@ p {
   font-size: 11px;
   line-height: 1.5;
   color: #667885;
+}
+
+.motion-test { margin-bottom: 12px; font-size: 12px; }
+.motion-test label { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
+.motion-test p { margin: 6px 0 10px; line-height: 1.55; color: #526477; }
+.trace-plot { overflow-wrap: anywhere; }
+.trace-plot svg { display: block; width: 100%; background: #f5f8fa; margin: 6px 0; }
+
+.wind-toolbar,
+.wind-show {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.wind-toolbar h3 {
+  margin: 0;
+  gap: 4px;
+  white-space: nowrap;
+}
+.wind-toolbar .segments {
+  flex: 1;
+}
+.wind-toolbar .segments button {
+  padding: 5px 2px;
+  font-size: 11px;
+}
+.wind-reset {
+  padding: 4px;
+  color: #517276;
+}
+.wind-bearing {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  margin: 8px auto 6px;
+  max-width: 240px;
+  padding: 26px 0;
+}
+.wind-dial {
+  width: 104px;
+  height: 104px;
+  touch-action: none;
+  user-select: none;
+  cursor: crosshair;
+  color: var(--accent);
+  border-radius: 50%;
+}
+.wind-dial:focus-visible {
+  outline: 2px solid var(--accent);
+}
+.wind-quick {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  display: grid;
+  grid-template-columns: 1fr 110px 1fr;
+  grid-template-rows: 26px 1fr 26px;
+  place-items: center;
+}
+.wind-quick button {
+  pointer-events: auto;
+  font-size: 11px;
+  padding: 5px 7px;
+  background: #f5f8f9;
+  color: #4b646e;
+  border: 1px solid var(--line);
+}
+.wind-quick button:nth-child(1) { grid-area: 1 / 2; }
+.wind-quick button:nth-child(2) { grid-area: 2 / 1; }
+.wind-quick button:nth-child(3) { grid-area: 2 / 3; }
+.wind-quick button:nth-child(4) { grid-area: 3 / 2; }
+.wind-quick button:hover,
+.wind-quick button[aria-pressed="true"] {
+  background: #e6f6f2;
+  color: #036d67;
+  border-color: #91c9c3;
+}
+.wind-show {
+  font-size: 12px;
+  margin-top: 6px;
+  color: #4b5a67;
 }

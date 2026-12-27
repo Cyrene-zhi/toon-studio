@@ -166,6 +166,14 @@ try {
   assert.equal(legacyCfg.categories.cloth.steady, 0.72);
   assert.equal(legacyCfg.categories.hair.steady, 0.8);
   assert.equal(legacyCfg.chains["cloth:後紗"].swing, 1.1);
+  assert.equal(legacyCfg.categories.hair.fanOut, 0);
+  const fan = sanitizePhysicsConfig({
+    categories: { hair: { fanOut: 0.65 } },
+    chains: { "hair:outer": { fanOut: 2 }, "hair:inner": { tipLag: 1.3 } },
+  });
+  assert.equal(fan.categories.hair.fanOut, 0.65);
+  assert.equal(fan.chains["hair:outer"].fanOut, 1);
+  assert.equal(fan.chains["hair:inner"].fanOut, undefined);
   console.log("CONFIG_COMPAT_PASS");
   if (!MODEL_ROOT) {
     console.log("PHYSICS_SPIN 可选实机样本未运行，请设置 MMD_ROOT。");

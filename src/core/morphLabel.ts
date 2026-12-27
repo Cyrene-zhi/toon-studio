@@ -344,7 +344,11 @@ export function morphLabel(name: string, index: number) {
 export type ExpressionPresetDef = {
   id: string;
   label: string;
-  channels: { patterns: RegExp[]; weight: number }[];
+  channels: {
+    patterns: RegExp[];
+    weight: number;
+    fallback?: { patterns: RegExp[]; weight: number };
+  }[];
 };
 
 export const UNIFIED_PRESETS: ExpressionPresetDef[] = [
@@ -363,7 +367,11 @@ export const UNIFIED_PRESETS: ExpressionPresetDef[] = [
     label: "温和舒缓",
     channels: [
       { patterns: [/^にこり$/], weight: 0.42 },
-      { patterns: [/^慈愛$/, /^なごみ$/, /^喜び$/], weight: 0.5 },
+      {
+        patterns: [/^慈愛$/, /^なごみ$/, /^喜び$/],
+        weight: 0.5,
+        fallback: { patterns: [/^笑い$/], weight: 0.42 },
+      },
       { patterns: [/^口角上げ$/, /^にやり$/, /^smile$/], weight: 0.68 },
     ],
   },
@@ -402,21 +410,39 @@ export type MorphWeight = { index: number; weight: number };
 export function resolvePresetWeights(
   expressions: string[],
   presetId: string,
+  skipIndices?: ReadonlySet<number>,
 ): MorphWeight[] {
   const def = UNIFIED_PRESETS.find((x) => x.id === presetId);
   if (!def || !def.channels.length) return [];
   const norm = expressions.map((e) => e.normalize("NFKC").trim().toLowerCase());
   const out: MorphWeight[] = [];
   const used = new Set<number>();
-  for (const ch of def.channels) {
-    let idx = -1;
-    for (const re of ch.patterns) {
-      idx = norm.findIndex((n, i) => !used.has(i) && re.test(n));
-      if (idx >= 0) break;
+  const pick = (patterns: RegExp[]) => {
+    let skipped = false;
+    for (const re of patterns) {
+      const i = norm.findIndex((n, idx) => {
+        if (used.has(idx) || !re.test(n)) return false;
+        if (skipIndices?.has(idx)) {
+          skipped = true;
+          return false;
+        }
+        return true;
+      });
+      if (i >= 0) return { index: i, skipped };
     }
-    if (idx >= 0) {
-      used.add(idx);
-      out.push({ index: idx, weight: ch.weight });
+    return { index: -1, skipped };
+  };
+  for (const ch of def.channels) {
+    const primary = pick(ch.patterns);
+    if (primary.index >= 0) {
+      used.add(primary.index);
+      out.push({ index: primary.index, weight: ch.weight });
+    } else if (primary.skipped && ch.fallback) {
+      const fb = pick(ch.fallback.patterns);
+      if (fb.index >= 0) {
+        used.add(fb.index);
+        out.push({ index: fb.index, weight: ch.fallback.weight });
+      }
     }
   }
   return out;

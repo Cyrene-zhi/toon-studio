@@ -1,4 +1,9 @@
+import { WindCard } from "./WindCard";
+import { selectPiece, type Piece } from "./core/pieceSelection";
+import type { MotionTrace } from "./core/motionProbe";
 import { useEffect, useRef, useState } from "react";
+import { ActionTools } from "./ActionTools";
+import { MotionTools } from "./MotionTools";
 import {
   Box,
   Upload,
@@ -51,6 +56,7 @@ import { materialNameLabel } from "./core/materialLabel";
 import {
   CATEGORY_LABELS,
   DEFAULT_CATEGORY_FEEL,
+  DEFAULT_WIND,
   FEEL_PRESETS,
   clearSavedPhysics,
   defaultPhysicsConfig,
@@ -148,9 +154,19 @@ export default function App() {
     miCount >= 3;
   const editMetal = !!d?.asset.mmd && !studio && !p.preset.endsWith("clay");
   const [inspectMetal, setInspectMetal] = useState(false);
+  const [eyeRequest,setEyeRequest]=useState(0);
+  const [turnState,setTurnState]=useState<"paused"|"running"|"idle">("idle");
   const [smartPick, setSmartPick] = useState(false);
+  const [piecePick, setPiecePick] = useState<{
+    pieces: Piece[];
+    isolated: boolean;
+  } | null>(null);
+  const pickStart = useRef<{ x: number; y: number; moved: boolean } | null>(null);
   const [pickedSlot, setPickedSlot] = useState<number | null>(null);
   const [advancedUi, setAdvancedUi] = useState(false);
+  const [wire, setWire] = useState(false);
+  useEffect(() => {s?.setCollisionDebug(advancedUi && wire)}, [s,advancedUi,wire]);
+  const [wind, setWind] = useState(() => ({ ...DEFAULT_WIND }));
   const [physCfg, setPhysCfg] = useState<PhysicsConfig>(() => defaultPhysicsConfig());
   const [physCat, setPhysCat] = useState<PhysicsCategory>("cloth");
   const [physChain, setPhysChain] = useState<string | null>(null);
@@ -159,6 +175,8 @@ export default function App() {
   const [lastHitSlot, setLastHitSlot] = useState<number | null>(null);
   const [chestLink, setChestLink] = useState(true);
   const [lastChestSide, setLastChestSide] = useState<string>("chest:chestL");
+  const [trace, setTrace] = useState<MotionTrace | "running" | null>(null);
+  const [physicsOnly, setPhysicsOnly] = useState(false);
   const [physNote, setPhysNote] = useState("");
   const [morphCat, setMorphCat] = useState<0 | 1 | 2 | 3 | 4>(0);
   const [showAllMorphs, setShowAllMorphs] = useState(false);
@@ -167,6 +185,27 @@ export default function App() {
   const activeMetals =
     d?.m.reports.filter((m) => m.metalApplied && m.metalApplied !== "off")
       .length ?? 0;
+  useEffect(() => {
+    if (!piecePick) return;
+    if (!smartPick || physHighlight || pickedSlot !== null || inspectMetal) {
+      setPiecePick(null);
+      return;
+    }
+    s?.previewPieces(piecePick.pieces, piecePick.isolated);
+    return () => s?.previewPieces([], false);
+  }, [s, smartPick, piecePick, physHighlight, pickedSlot, inspectMetal]);
+  function changePickMode(single: boolean) {
+    selectSlot(null);
+    setPhysHighlight(null);
+    setPhysPillActive(false);
+    setLastHitSlot(null);
+    setPiecePick(single ? { pieces: [], isolated: false } : null);
+    if (d) d.m.inspectMetal = false;
+    setInspectMetal(false);
+    setPhysNote(single
+      ? "单件模式只选网格。手感仍按物理链调节，材质面板仍作用于整个材质。"
+      : "点选发束或裙摆调手感，高级模式可选材质。按 Esc 退出。");
+  }
   function selectSlot(index: number | null) {
     setPickedSlot(index);
     if (index !== null) {
@@ -244,6 +283,8 @@ export default function App() {
     folder.current?.setAttribute("webkitdirectory", "");
     try {
       const instance = (ref.current = new Studio(canvas.current!, setMsg));
+      instance.onTrace = setTrace;
+      instance.onTurn = setTurnState;
       instance.onPerf = (fps, ms) =>
         setPerf(fps > 0 ? { fps, ms } : null);
       demo()
@@ -344,6 +385,8 @@ export default function App() {
       if (hasModel || !json) {
         const asset = await load(files.filter((f) => f !== json));
         s.setAsset(asset);
+        setEyeRequest(0);
+        setWind({ ...DEFAULT_WIND });
         if (!json && autoStyle.current && !studio) {
           const preset = s.data?.m.character ? "anime_front" : "universal_cel";
           if (preset !== s.p.preset) s.apply(style(s.p, preset));
@@ -371,6 +414,8 @@ export default function App() {
           loadSavedPhysics(asset.hash) ?? defaultPhysicsConfig(),
           parts,
         );
+        setTrace(null);
+        setPhysicsOnly(false);
         setPhysCfg(savedPhys);
         if (asset.mmd) {
           s.setPhysicsConfig(savedPhys);
@@ -429,8 +474,7 @@ export default function App() {
       chains: { ...physCfg.chains },
     };
     if (physChain) {
-      const cur = resolveFeel(next, physCat, physChain);
-      next.chains[physChain] = { ...cur, ...patch };
+      next.chains[physChain] = { ...next.chains[physChain], ...patch };
     } else {
       next.categories[physCat] = { ...next.categories[physCat], ...patch };
       // 左右胸联动时清空单侧覆盖，保证两侧手感始终一致。
@@ -444,7 +488,9 @@ export default function App() {
     s.setPhysicsConfig(next);
   }
   function applyPhysPreset(feel: PartFeel) {
-    updatePhysFeel(feel);
+    // 切换手感不覆盖已校准的受风灵敏度，也不让单链丢失分类继承。
+    const { windSens, ...rest } = feel;
+    updatePhysFeel(rest);
     setPhysNote(`已套用预设，满意记得点“保存”`);
   }
   function resetCurrentPhys() {
@@ -515,7 +561,7 @@ export default function App() {
     setSmartPick(next);
     if (next) {
       setPick(false);
-      setPhysNote("点选已开启：点胸/发/裙调手感，点饰品改材质，点空白或按 Esc 退出");
+      changePickMode(false);
     } else {
       setPhysHighlight(null);
       setPhysPillActive(false);
@@ -762,7 +808,10 @@ export default function App() {
                 : "grab",
           }}
           onPointerDown={(e) => {
-            if (pick || smartPick || (inspectMetal && editMetal)) return;
+            pickStart.current = smartPick
+              ? { x: e.clientX, y: e.clientY, moved: false }
+              : null;
+            if (pick || (smartPick && !piecePick) || (inspectMetal && editMetal)) return;
             if (e.button === 0 && dragMode === "spin" && s?.data?.asset.mmd) {
               spinDrag.current = {
                 x0: e.clientX,
@@ -783,6 +832,9 @@ export default function App() {
             lastDrag.current = { x: e.clientX, y: e.clientY };
           }}
           onPointerMove={(e) => {
+            const start = pickStart.current;
+            if (start && Math.hypot(e.clientX - start.x, e.clientY - start.y) >= 4)
+              start.moved = true;
             if (spinDrag.current && s) {
               const now = performance.now();
               const st = spinDrag.current;
@@ -869,6 +921,26 @@ export default function App() {
                 setView("closeup_face");
               }
             } else if (smartPick && s) {
+              if (pickStart.current?.moved) return;
+              if (piecePick) {
+                const hit = s.pickPiece(
+                  e.clientX,
+                  e.clientY,
+                  e.altKey ? piecePick.pieces.at(-1) : undefined,
+                );
+                const pieces = hit
+                  ? selectPiece(piecePick.pieces, hit, e.shiftKey)
+                  : [];
+                setPiecePick({ pieces, isolated: piecePick.isolated && !!pieces.length });
+                return;
+              }
+              if (s.pickEyes(e.clientX,e.clientY)) {
+                setEyeRequest(n=>n+1);
+                setPhysHighlight(null);
+                setPhysPillActive(false);
+                selectSlot(null);
+                return;
+              }
               const hitPart = s.pickPhysicsPart(e.clientX, e.clientY);
               if (hitPart) {
                 setPhysCat(hitPart.category);
@@ -955,7 +1027,7 @@ export default function App() {
             icon(
               smartPick
                 ? "退出智能点选（Esc）"
-                : "智能点选部位（自动分流物理与材质）",
+                : "智能点选（自动 / 单件饰品）",
               <MousePointerClick />,
               toggleSmartPick,
               smartPick,
@@ -980,6 +1052,44 @@ export default function App() {
             setPerf(null);
           })}
         </fieldset>
+        {smartPick && d?.asset.mmd && (
+          <fieldset className="pick-modes" disabled={!!busy} aria-label="智能点选模式">
+            <button
+              aria-pressed={!piecePick}
+              title="按物理链或材质点选"
+              onClick={() => changePickMode(false)}
+            >自动</button>
+            <button
+              aria-pressed={!!piecePick}
+              title="按相连的网格选发饰、裙饰等，Shift 加选或移除"
+              onClick={() => changePickMode(true)}
+            >单件</button>
+          </fieldset>
+        )}
+        {smartPick && piecePick && d && (
+          <div className="slot-pill piece-pill" role="region" aria-label="单件选择">
+            <BoxSelect />
+            {piecePick.pieces.length > 0 ? (
+              <>
+                <b aria-live="polite">
+                  {piecePick.pieces.length === 1
+                    ? (d.m.reports[piecePick.pieces[0].slot]?.name || "网格") +
+                      ` · ${piecePick.pieces[0].number}/${piecePick.pieces[0].total}`
+                    : "已选 " + piecePick.pieces.length + " 块"}
+                </b>
+                <span>{piecePick.pieces.reduce((n, part) => n + part.faces.length, 0)} 面</span>
+                <button
+                  aria-pressed={piecePick.isolated}
+                  className={piecePick.isolated ? "chosen" : ""}
+                  title="仅影响工作台预览，导出仍包含整个模型"
+                  onClick={() => setPiecePick({ ...piecePick, isolated: !piecePick.isolated })}
+                >{piecePick.isolated ? "显示全部" : "只看选中"}</button>
+                {icon("清空单件选择", <X />, () => changePickMode(true))}
+              </>
+            ) : <b>点选发饰或裙饰</b>}
+            <small>{piecePick.isolated ? "当前仅预览选区" : "Shift 加减 · Alt 切换遮挡层"} · Esc 退出</small>
+          </div>
+        )}
         {alerts.length > 0 && (
           <div className="alert" role="alert">
             <TriangleAlert />
@@ -1246,16 +1356,18 @@ export default function App() {
                   <button
                     className={p.turntable ? "motion-play active" : "motion-play"}
                     aria-pressed={p.turntable}
-                    onClick={() => apply({ turntable: !p.turntable })}
+                    onClick={() => {s?.cancelTurn(); apply({ turntable: !p.turntable })}}
                   >
                     {p.turntable ? "停转台" : "转台"}
                   </button>
                   <button
                     className="motion-reset"
-                    title="停止并归位到默认姿势"
+                    title="停止并归位到默认姿势，保留风场设置"
                     onClick={() => {
                       s?.setPointer(0, 0, false);
                       s?.resetSpin();
+                      s?.setPhysicsOnly(false);
+                      setPhysicsOnly(false);
                       apply({ idle: false, standPose: false, turntable: false });
                     }}
                   >
@@ -1263,6 +1375,20 @@ export default function App() {
                     归位
                   </button>
                 </div>
+                {s && d.asset.mmd.action && (
+                  <ActionTools
+                    key={d.asset.hash}
+                    action={d.asset.mmd.action}
+                    playing={p.idle}
+                    manualExpression={!!p.expressionPreset || p.expression >= 0}
+                    applyPlayback={(playing) => {
+                      if (turnState !== "idle") s.cancelTurn();
+                      apply({ standPose: true, idle: playing, turntable: false });
+                    }}
+                  />
+                )}
+                {s && <MotionTools key={d.asset.hash} studio={s} eyeRequest={eyeRequest} turn={turnState}
+                  stopTable={(standing)=>{if(p.turntable || (standing && !p.standPose))apply({turntable:false,standPose:standing || p.standPose})}}/>}
                 <div className="segments" style={{ marginBottom: 8 }}>
                   <button
                     className={dragMode === "spin" ? "chosen" : ""}
@@ -1325,7 +1451,11 @@ export default function App() {
                       {UNIFIED_PRESETS.map((preset) => {
                         const available =
                           preset.id === "" ||
-                          resolvePresetWeights(allExprs, preset.id).length > 0;
+                          resolvePresetWeights(
+                            allExprs,
+                            preset.id,
+                            d.asset.mmd!.unsafePresetIndices,
+                          ).length > 0;
                         const active =
                           p.expressionPreset === preset.id &&
                           (preset.id !== "" || p.expression < 0);
@@ -1393,11 +1523,23 @@ export default function App() {
                           <option value={-1}>
                             {p.expressionPreset ? "不额外叠加" : "默认状态"}
                           </option>
-                          {visibleExprs.map(({ raw, i }) => (
-                            <option key={i} value={i} title={raw || undefined}>
-                              {morphLabel(raw, i)}
-                            </option>
-                          ))}
+                          {visibleExprs.map(({ raw, i }) => {
+                            const unsafe = d.asset.mmd!.unsafePresetIndices.has(i);
+                            const label = morphLabel(raw, i);
+                            return (
+                              <option
+                                key={i}
+                                value={i}
+                                title={
+                                  unsafe
+                                    ? `${raw || label}（原模睫毛与眼皮位移比例异常）`
+                                    : raw || undefined
+                                }
+                              >
+                                {unsafe ? `${label}（原模错位）` : label}
+                              </option>
+                            );
+                          })}
                         </select>
                       </label>
                       {(p.expression >= 0 || p.expressionPreset !== "") &&
@@ -1408,6 +1550,20 @@ export default function App() {
               </article>
             );
           })()}
+          {advancedUi && d?.asset.mmd && (
+            <label className="wind-show" title="青色为身体，橙色为裙摆，绿色为气流吹向。仅预览。">
+              <input type="checkbox" checked={wire} onChange={e=>setWire(e.target.checked)}/>
+              物理碰撞体线框
+            </label>
+          )}
+          {d?.asset.mmd && (
+            <WindCard cfg={wind} playing={turnState==="running" || (turnState!=="paused" && (p.idle || physicsOnly || trace === "running"))}
+              canSimulate={d.asset.mmd.getPhysicsParts().categories.some(c => c.id !== "chest")}
+              onChange={next => {
+                setWind(next);
+                s?.setWindConfig(next);
+              }}/>
+          )}
           {d?.asset.mmd && (() => {
             const parts = d.asset.mmd.getPhysicsParts();
             if (!parts.categories.length) return null;
@@ -1423,6 +1579,8 @@ export default function App() {
               ? catChains.find((c) => c.key === activeChain)
               : undefined;
             const feel = resolveFeel(physCfg, activeCat, activeChain ?? undefined);
+            const targets = activeChainMeta ? [activeChainMeta] : catChains;
+            const percent = (v: number) => Math.round(v * 100) + "%";
             const physSlider = (
               field: keyof PartFeel,
               label: string,
@@ -1461,7 +1619,7 @@ export default function App() {
                   <button
                     className={smartPick ? "phys-pick active" : "phys-pick"}
                     aria-pressed={smartPick}
-                    title="开启后连续点选：胸/发/裙调手感，饰品改材质，点空白或按 Esc 退出"
+                    title="开启后可切换自动或单件，按 Esc 退出"
                     onClick={toggleSmartPick}
                   >
                     <MousePointerClick />
@@ -1546,6 +1704,29 @@ export default function App() {
                     )}
                   </div>
                 )}
+                <details className="fold-sub motion-test">
+                  <summary>动态测试与轨迹</summary>
+                  <label>
+                    <input type="checkbox" checked={physicsOnly}
+                      onChange={e => {
+                        setPhysicsOnly(e.target.checked);
+                        s?.setPhysicsOnly(e.target.checked);
+                      }} />
+                    暂停待机时仍模拟物理
+                  </label>
+                  <p>慢转 1 秒、快转 0.3 秒，均转 90°。左右换向持续 1.6 秒。停下观察 2 秒后自动复位。</p>
+                  <div className="phys-presets">
+                    {(["慢转", "快转", "左右"] as const).map(kind => (
+                      <button key={kind} onClick={() => s?.startProbe(kind, targets)}>
+                        {kind}
+                      </button>
+                    ))}
+                    <button disabled={trace !== "running"} onClick={() => s?.stopProbe()}>停止</button>
+                  </div>
+                  {trace === "running" ? <p role="status">测试中，结束后显示轨迹。调整参数会停止测试。</p>
+                    : trace ? <TracePlot trace={trace} /> :
+                    <p>选单链可测指定部位，整类默认测骨骼段数最多的一条路径。</p>}
+                </details>
                 <div className="phys-presets" role="group" aria-label="手感预设">
                   {FEEL_PRESETS.map((pr) => (
                     <button
@@ -1609,6 +1790,8 @@ export default function App() {
                       </select>
                     </label>
                   )}
+                  {activeCat !== "chest" &&
+                    physSlider("windSens", "受风灵敏度", 0, 2, 0.05, "不受风", "更敏感", percent)}
                   {physSlider(
                     "snappy",
                     "回弹快慢",
@@ -1629,6 +1812,22 @@ export default function App() {
                     "沉甸甸",
                     (v) => Math.round(v * 100) + "%",
                   )}
+                  {targets.some(chain => chain.supportsLag) && <>
+                    {targets.some(chain => chain.supportsOrbit) && <>
+                      {physSlider("orbit", "绕身惯性", 0, 1.5, 0.05, "基础", "甩开", percent)}
+                      {physSlider("fanOut", "转身外展", 0, 1, 0.05, "原样", "向外散开", percent)}
+                    </>}
+                    {physSlider("tipLag", "末端滞后", 0, 2, 0.05, "紧随", "拖尾", percent)}
+                    {physSlider("shape", "造型保持", 0.25, 1.5, 0.05, "柔弯", "挺括", percent)}
+                  </>}
+                  {["hair", "hanging", "cloth"].includes(activeCat) &&
+                    physSlider("verticalDamping", "垂直抑制", 0, 2, 0.05, "自由起伏", "抑制起伏", percent)}
+                  {targets.some(chain => chain.supportsDrape) && <>
+                    {physSlider("drape", "静态下垂", 0, 1.5, 0.05, "少下垂", "向下垂", percent)}
+                    {physSlider("spread", "横向展开", 0, 1.5, 0.05, "收拢", "向外", percent)}
+                  </>}
+                  {activeCat === "hanging" &&
+                    physSlider("wave", "行波幅度", 0, 2, 0.05, "关闭", "明显", percent)}
                   {activeCat === "cloth" &&
                     physSlider(
                       "link",
@@ -2082,4 +2281,28 @@ export default function App() {
       )}
     </main>
   );
+}
+
+
+function TracePlot({trace}: {trace: MotionTrace}) {
+  const {samples, stop, duration} = trace;
+  const peaks = [0, 1, 2].map(i => Math.max(...samples.map(row => row[i])));
+  const peakFrames = peaks.map((peak, i) => samples.findIndex(row => row[i] === peak));
+  const lagMs = Math.round((peakFrames[2] - peakFrames[1]) * 1000 / 60);
+  const scale = 64 / Math.max(0.1, ...peaks);
+  const x = (index:number) => 280 * index / (samples.length - 1);
+  const colors = ["#566478", "#a35105", "#007870"];
+  return <div className="trace-plot">
+    <strong>上次测试 · {trace.label}</strong>
+    <svg viewBox="0 0 280 74" role="img" aria-label="根部、中段、末端随时间变化的水平位移">
+      <path d={`M${x(stop)} 0 V72`} stroke="#8594a3" strokeDasharray="3 3" />
+      {colors.map((color, i) => <polyline key={color} fill="none" stroke={color}
+        strokeWidth="1.6" points={samples.map((row,j) => x(j)+","+(70-row[i]*scale)).join(" ")} />)}
+    </svg>
+    <div className="phys-hints">{["根部", "中段", "末端"].map((name, i) =>
+      <span key={name} style={{color:colors[i]}}>{name} {peaks[i].toFixed(2)}%</span>)}</div>
+    {peaks[1] >= 0.1 && peaks[2] >= 0.1 &&
+      <p>末端与中段峰值时间差 {lagMs > 0 ? "+" : ""}{lagMs} ms</p>}
+    <p>横轴 0–{duration.toFixed(1)} 秒，虚线为停转。数值为相对起始姿态的水平位移峰值，占模型高度的比例。短链采样点可能重合。</p>
+  </div>;
 }

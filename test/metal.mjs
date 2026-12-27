@@ -131,9 +131,12 @@ try{
  const native=await render(true);
  assert.equal(native.m.params.metalBoost,0);
  assert(count(enhanced.front,native.front,150,350)>1000);
- async function restore(params,value){
+ async function importRecipe(params){
    await page.locator('input[accept=".json"]').setInputFiles(
      file("recipe.json",Buffer.from(JSON.stringify({params}))));
+ }
+ async function restore(params,value){
+   await importRecipe(params);
    await page.waitForFunction(v=>Array.from(document.querySelectorAll('label.slider'))
      .some(el=>el.textContent.includes("金属增强")&&el.querySelector("input").value===v),String(value));
  }
@@ -193,10 +196,16 @@ try{
  assert.equal(await select.inputValue(),"auto");
  await select.selectOption("full");
  assert((await render(true)).front.equals(auto.front));
- await restore(plain.m.params,1);
+ // A foreign slot edit is dropped. The new asset has no detected metal,
+ // so the boost control disappears before the imported preset settles.
+ await importRecipe(plain.m.params);
  await page.locator(".alert").filter({hasText:"已跳过材质修正"}).waitFor();
  assert.equal(await select.inputValue(),"auto");
- assert((await render(true)).front.equals(plain.front));
+ assert.equal(await boost.count(),0);
+ const foreign=await render(true);
+ assert.equal(foreign.m.params.metalBoost,1);
+ assert.equal(foreign.m.params.metalEdits,null);
+ assert(foreign.front.equals(plain.front));
  // 材质保留乘算标志但未绑定球图，只有金扣外圈应随自动识别而变化。
  await load([cube(1,true,"Body","atlas.png",1,true),
    file("atlas.png",png(x=>x<34?[220,184,112]:[200,30,42]))]);
