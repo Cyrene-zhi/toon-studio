@@ -651,9 +651,9 @@ export function createMorphController(
   };
 }
 
-function findBone(bones: T.Bone[], patterns: RegExp[]) {
+function findBone(bones: T.Bone[], patterns: RegExp[], boneNames?: string[]) {
   for (const re of patterns) {
-    const idx = bones.findIndex((b) => re.test(normName(b.name)));
+    const idx = bones.findIndex((b, i) => re.test(normName(boneNames ? boneNames[i] : b.name)));
     if (idx >= 0) return idx;
   }
   return undefined;
@@ -829,7 +829,9 @@ export function createMmdMotion(
   d: Pmd | Pmx,
   bones: T.Bone[],
   morphs: MorphController,
+  boneNames?: string[],
 ): MmdMotionController {
+  const bName = (i: number) => boneNames?.[i] ?? bones[i].name;
   const pmd = d.metadata.format === "pmd";
   const rests: BoneRest[] = bones.map((bone, i) => {
     const parentRestWorldQuat = new T.Quaternion();
@@ -862,22 +864,22 @@ export function createMmdMotion(
 
   const grantOrder = buildGrantOrder(rests);
   const rig: RigRefs = {
-    upperBody: findBone(bones, [/^上半身$/, /^upperbody$/, /^spine$/]),
-    upperBody2: findBone(bones, [/^上半身2$/, /^upperbody2$/, /^chest$/]),
-    upperBody3: findBone(bones, [/^上半身3$/, /^upperbody3$/]),
-    neck: findBone(bones, [/^首$/, /^neck$/]),
-    head: findBone(bones, [/^頭$/, /^头$/, /^head$/]),
-    eyes: findBone(bones, [/^両目$/, /^双目$/, /^双眼$/, /^botheyes$/, /^eyes$/]),
-    leftEye: findBone(bones, [/^左目$/, /^左眼$/, /^lefteye$/, /^eyel$/]),
-    rightEye: findBone(bones, [/^右目$/, /^右眼$/, /^righteye$/, /^eyer$/]),
-    leftShoulder: findBone(bones, [/^左肩$/, /^leftshoulder$/, /^shoulderl$/]),
-    rightShoulder: findBone(bones, [/^右肩$/, /^rightshoulder$/, /^shoulderr$/]),
-    leftArm: findBone(bones, [/^左腕$/, /^leftarm$/, /^upperarml$/]),
-    rightArm: findBone(bones, [/^右腕$/, /^rightarm$/, /^upperarmr$/]),
-    leftElbow: findBone(bones, [/^左ひじ$/, /^左肘$/, /^leftelbow$/, /^lowerarml$/]),
-    rightElbow: findBone(bones, [/^右ひじ$/, /^右肘$/, /^rightelbow$/, /^lowerarmr$/]),
-    leftWrist: findBone(bones, [/^左手首$/, /^leftwrist$/, /^handl$/]),
-    rightWrist: findBone(bones, [/^右手首$/, /^rightwrist$/, /^handr$/]),
+    upperBody: findBone(bones, [/^上半身$/, /^upperbody$/, /^spine$/], boneNames),
+    upperBody2: findBone(bones, [/^上半身2$/, /^upperbody2$/, /^chest$/], boneNames),
+    upperBody3: findBone(bones, [/^上半身3$/, /^upperbody3$/], boneNames),
+    neck: findBone(bones, [/^首$/, /^neck$/], boneNames),
+    head: findBone(bones, [/^頭$/, /^头$/, /^head$/], boneNames),
+    eyes: findBone(bones, [/^両目$/, /^双目$/, /^双眼$/, /^botheyes$/, /^eyes$/], boneNames),
+    leftEye: findBone(bones, [/^左目$/, /^左眼$/, /^lefteye$/, /^eyel$/], boneNames),
+    rightEye: findBone(bones, [/^右目$/, /^右眼$/, /^righteye$/, /^eyer$/], boneNames),
+    leftShoulder: findBone(bones, [/^左肩$/, /^leftshoulder$/, /^shoulderl$/], boneNames),
+    rightShoulder: findBone(bones, [/^右肩$/, /^rightshoulder$/, /^shoulderr$/], boneNames),
+    leftArm: findBone(bones, [/^左腕$/, /^leftarm$/, /^upperarml$/], boneNames),
+    rightArm: findBone(bones, [/^右腕$/, /^rightarm$/, /^upperarmr$/], boneNames),
+    leftElbow: findBone(bones, [/^左ひじ$/, /^左肘$/, /^leftelbow$/, /^lowerarml$/], boneNames),
+    rightElbow: findBone(bones, [/^右ひじ$/, /^右肘$/, /^rightelbow$/, /^lowerarmr$/], boneNames),
+    leftWrist: findBone(bones, [/^左手首$/, /^leftwrist$/, /^handl$/], boneNames),
+    rightWrist: findBone(bones, [/^右手首$/, /^rightwrist$/, /^handr$/], boneNames),
     leftEyeDrivenByGrant: false,
     rightEyeDrivenByGrant: false,
   };
@@ -913,8 +915,8 @@ export function createMmdMotion(
   const vTmpB = new T.Vector3();
   let minFootY = 0;
   let hasFoot = false;
-  bones.forEach((b) => {
-    if (/足首|ankle|foot/i.test(normName(b.name))) {
+  bones.forEach((b, i) => {
+    if (/足首|ankle|foot/i.test(normName(bName(i)))) {
       const y = b.getWorldPosition(vTmpA).y;
       if (!hasFoot || y < minFootY) {
         minFootY = y;
@@ -939,8 +941,8 @@ export function createMmdMotion(
   if (rig.rightArm !== undefined) markSubtree(rig.rightArm, nonBodyBones);
   if (rig.neck !== undefined) markSubtree(rig.neck, nonBodyBones);
   if (rig.head !== undefined) markSubtree(rig.head, nonBodyBones);
-  bones.forEach((b, i) => {
-    if (nonBodyRe.test(b.name)) markSubtree(i, nonBodyBones);
+  bones.forEach((_, i) => {
+    if (nonBodyRe.test(bName(i))) markSubtree(i, nonBodyBones);
   });
   const armDropAngle = (
     armIdx?: number,
@@ -1209,7 +1211,7 @@ export function createMmdMotion(
   } = relaxedHands(
     arms,
     boneChildren,
-    bones.map((b) => normName(b.name)),
+    bones.map((_, i) => normName(bName(i))),
     restWorld,
     restWorldQuat,
     symDrop,
@@ -1236,7 +1238,7 @@ export function createMmdMotion(
     /^lowerbody$/,
     /^pelvis$/,
     /^hips$/,
-  ]);
+  ], boneNames);
   const centerPos = new T.Vector3();
   if (lowerBodyIdx !== undefined) centerPos.copy(restWorld[lowerBodyIdx]);
   else if (rig.upperBody !== undefined) centerPos.copy(restWorld[rig.upperBody]);
@@ -1246,17 +1248,17 @@ export function createMmdMotion(
   // 腿部胶囊骨（优先 PMX 变形骨 足D / ひざD / 足首D，无则回退 足 / ひざ / 足首）。
   const collectMatchingBones = (re: RegExp) => {
     const out: number[] = [];
-    bones.forEach((b, i) => {
-      if (re.test(normName(b.name))) out.push(i);
+    bones.forEach((_, i) => {
+      if (re.test(normName(bName(i)))) out.push(i);
     });
     return out;
   };
-  const lLegBone = findBone(bones, [/^左足d$/, /^左足$/, /^leftleg$/, /^thighl$/, /^uplegl$/]);
-  const rLegBone = findBone(bones, [/^右足d$/, /^右足$/, /^rightleg$/, /^thighr$/, /^uplegr$/]);
-  const lKneeBone = findBone(bones, [/^左ひざd$/, /^左膝d$/, /^左ひざ$/, /^左膝$/, /^leftknee$/, /^calfl$/, /^shinl$/]);
-  const rKneeBone = findBone(bones, [/^右ひざd$/, /^右膝d$/, /^右ひざ$/, /^右膝$/, /^rightknee$/, /^calfr$/, /^shinr$/]);
-  const lAnkleBone = findBone(bones, [/^左足首d$/, /^左足首$/, /^leftankle$/, /^footl$/]);
-  const rAnkleBone = findBone(bones, [/^右足首d$/, /^右足首$/, /^rightankle$/, /^footr$/]);
+  const lLegBone = findBone(bones, [/^左足d$/, /^左足$/, /^leftleg$/, /^thighl$/, /^uplegl$/], boneNames);
+  const rLegBone = findBone(bones, [/^右足d$/, /^右足$/, /^rightleg$/, /^thighr$/, /^uplegr$/], boneNames);
+  const lKneeBone = findBone(bones, [/^左ひざd$/, /^左膝d$/, /^左ひざ$/, /^左膝$/, /^leftknee$/, /^calfl$/, /^shinl$/], boneNames);
+  const rKneeBone = findBone(bones, [/^右ひざd$/, /^右膝d$/, /^右ひざ$/, /^右膝$/, /^rightknee$/, /^calfr$/, /^shinr$/], boneNames);
+  const lAnkleBone = findBone(bones, [/^左足首d$/, /^左足首$/, /^leftankle$/, /^footl$/], boneNames);
+  const rAnkleBone = findBone(bones, [/^右足首d$/, /^右足首$/, /^rightankle$/, /^footr$/], boneNames);
   const lThighWeights = collectMatchingBones(/^(?:左足d?|leftleg|thighl|uplegl)$/);
   const rThighWeights = collectMatchingBones(/^(?:右足d?|rightleg|thighr|uplegr)$/);
   const lCalfWeights = collectMatchingBones(/^(?:左ひざd?|左膝d?|leftknee|calfl|shinl)$/);

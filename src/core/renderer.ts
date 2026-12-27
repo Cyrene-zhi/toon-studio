@@ -839,7 +839,7 @@ export class Studio {
       : null;
   }
   pickPiece(x: number, y: number, cycleAfter?: Piece) {
-    if (!this.data?.asset.mmd) return;
+    if (!this.data?.asset.mmd || (this.data.asset.rigSource && this.data.asset.rigSource !== "mmd")) return;
     const preview = this.piecePreview;
     // 最近面优先。Alt 逐件穿过重叠层，跳过同一物件的背面和折叠处。
     const found = new Set<Piece>();
@@ -860,7 +860,7 @@ export class Studio {
     this.invalidate();
   }
   pickMmdSlot(x: number, y: number) {
-    if (!this.data?.asset.mmd) return;
+    if (!this.data?.asset.mmd || (this.data.asset.rigSource && this.data.asset.rigSource !== "mmd")) return;
     return this.hit(x, y)?.face?.materialIndex;
   }
   setWindConfig(cfg: WindConfig) {

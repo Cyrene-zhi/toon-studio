@@ -7,10 +7,12 @@ import { OBJLoader } from "three/addons/loaders/OBJLoader.js";
 import { MTLLoader } from "three/addons/loaders/MTLLoader.js";
 import { VRMLoaderPlugin, VRMUtils, type VRM } from "@pixiv/three-vrm";
 import type { MmdState } from "./mmd";
+import { buildGenericRig } from "./rigAdapter";
 export const isModel = (f: File) =>
   /\.(glb|vrm|fbx|obj|gltf|pmx|pmd)$/i.test(f.name);
 export interface Asset {
   mmd?: MmdState;
+  rigSource?: "mmd" | "vrm" | "skinned";
   model: T.Object3D;
   name: string;
   files: Record<string, string>;
@@ -94,6 +96,7 @@ export async function load(files: File[]): Promise<Asset> {
     .setWorkerLimit(2);
   let model: T.Object3D | undefined, vrm: VRM | undefined;
   let mmd: MmdState | undefined;
+  let rigSource: Asset["rigSource"];
   try {
     const bytes = await primary.arrayBuffer();
     hashes[path(primary)] = await sha(bytes);
@@ -101,6 +104,7 @@ export async function load(files: File[]): Promise<Asset> {
       const { readMmd } = await import("./mmd");
       const result = await readMmd(bytes, ext, resolve, warnings);
       mmd = result.mmd;
+      rigSource = "mmd";
       model = result.model;
     } else if (ext === "obj") {
       const src = new TextDecoder().decode(bytes),
@@ -182,8 +186,16 @@ export async function load(files: File[]): Promise<Asset> {
       return hashes;
     };
     missing.forEach((f) => warnings.add("缺少文件 " + f));
+    if (!mmd && model && (ext === "glb" || ext === "gltf" || ext === "vrm" || ext === "fbx")) {
+      const adapted = buildGenericRig(model, vrm);
+      if (adapted) {
+        mmd = adapted.mmd;
+        rigSource = adapted.summary.source;
+      }
+    }
     return {
       mmd,
+      rigSource,
       model,
       vrm,
       files: hashes,
