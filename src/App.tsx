@@ -147,12 +147,14 @@ export default function App() {
   const portraitMode = isPortrait(p.preset);
   const miCount =
     d?.m.reports.filter((r) => /^MI_/i.test(r.name)).length ?? 0;
+  const isMmdNative =
+    !!d?.asset.mmd && (!d.asset.rigSource || d.asset.rigSource === "mmd");
   const suggestCinematic =
-    !!d?.asset.mmd &&
+    isMmdNative &&
     !studio &&
     p.preset !== "anime_cinematic" &&
     miCount >= 3;
-  const editMetal = !!d?.asset.mmd && !studio && !p.preset.endsWith("clay");
+  const editMetal = isMmdNative && !studio && !p.preset.endsWith("clay");
   const [inspectMetal, setInspectMetal] = useState(false);
   const [eyeRequest,setEyeRequest]=useState(0);
   const [turnState,setTurnState]=useState<"paused"|"running"|"idle">("idle");
